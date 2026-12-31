@@ -5,6 +5,16 @@ quella della lingua attiva, per la versione in esecuzione (vedi
 `src-tauri/src/about.rs`, che scarica questo file da GitHub Pages).
 Non toccare questo formato senza aggiornare anche quel parser.
 
+## 0.1.30
+
+### it
+- VPN Enodia: il watcher ora legge anche il nuovo formato delle righe di cronologia di Enodia (lo stesso file può contenerne di vecchie e nuove) e cerca il servizio e la cartella con il nome attuale di Enodia. Al primo avvio con questa versione rilegge tutta la cronologia di Enodia, quindi compaiono anche le sessioni passate non ancora registrate.
+- VPN Enodia: se una connessione cade mentre si sta ricollegando, Enodia scrive solo "collegamento non riuscito"; ora questo chiude la sessione che risultava ancora aperta invece di lasciarla aperta all'infinito.
+
+### en
+- Enodia VPN: the watcher now also reads Enodia's new history line format (the same file can contain old and new lines) and looks for the service and folder under Enodia's current name. On the first start with this version it re-reads Enodia's whole history, so past sessions that were not yet recorded show up too.
+- Enodia VPN: when a connection drops while reconnecting, Enodia writes only "connection failed"; this now closes the session that was still shown as open instead of leaving it open forever.
+
 ## 0.1.29
 
 ### it

@@ -43,6 +43,13 @@
   -->
   <div id="changelog-root">
     <section class="changelog-entry">
+      <h2>0.1.30</h2>
+      <ul>
+        <li>Enodia VPN: the watcher now also reads Enodia's new history line format (the same file can contain old and new lines) and looks for the service and folder under Enodia's current name. On the first start with this version it re-reads Enodia's whole history, so past sessions that were not yet recorded show up too.</li>
+        <li>Enodia VPN: when a connection drops while reconnecting, Enodia writes only "connection failed"; this now closes the session that was still shown as open instead of leaving it open forever.</li>
+      </ul>
+    </section>
+    <section class="changelog-entry">
       <h2>0.1.29</h2>
       <ul>
         <li>New VPN program supported: Enodia. Enodia VPN sessions (including several connections at once) now appear in "Top VPN clients" and in the Timeline with the client's name, as already happens for OpenVPN Connect and ZyWALL. If a connection is already active when TrackFlow starts it is picked up right away, and if Enodia is closed without disconnecting the session closes by itself.</li>
