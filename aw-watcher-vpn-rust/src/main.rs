@@ -84,7 +84,7 @@ struct SourceState {
     byte_letti: u64,
     sessione_aperta: Option<OpenSession>,
     /// Per i programmi che possono tenere più VPN collegate insieme
-    /// (Enodia/Pritunl): una sessione aperta per ogni profilo, chiave =
+    /// (Enodia): una sessione aperta per ogni profilo, chiave =
     /// id del profilo. Vuoto per le fonti con una sola sessione alla volta.
     #[serde(default)]
     sessioni_per_profilo: HashMap<String, OpenSession>,
@@ -356,16 +356,20 @@ fn estrai_eventi_zywall(testo: &str) -> Vec<ParsedEvent> {
     eventi
 }
 
-// Enodia (fork di Pritunl Client): il servizio scrive nel suo log, sempre
+// Enodia: il servizio scrive nel suo log, sempre
 // anche a log spento, una riga di "cronologia" per ogni connessione:
 //   [2026-11-03 15:08:25][INFO] ▶ Cronologia: Connesso a OMG ◆ profile_id="ef58..."
 //   [2026-11-03 15:08:40][INFO] ▶ Cronologia: Disconnesso da OMG (stop_wait) ◆ profile_id="ef58..."
-//   [..][INFO] ▶ Cronologia: Collegamento a X non riuscito (motivo) ◆ ...   (ignorata: mai collegato)
+//   [..][INFO] ▶ Cronologia: Collegamento a X non riuscito (motivo) ◆ ...
+// Da dicembre 2026 le righe sono così (lo stesso file può contenere entrambe):
+//   2026-12-31 15:07:12 INFO Cronologia: Connesso a OMG | profile_id="ef58..."
+// "non riuscito" vale come fine: se una VPN aperta cade mentre si ricollega,
+// Enodia scrive solo quella riga. Se il profilo non era aperto non ha effetto.
 // Il nome è già quello del cliente (non un indirizzo da tradurre) e il
 // profile_id distingue più VPN collegate insieme. Il resto del log (a
 // livello TRACE ogni pacchetto) viene scartato subito, senza interpretarlo.
 fn estrai_eventi_enodia(testo: &str) -> Vec<ParsedEvent> {
-    let pattern_ora = Regex::new(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]").unwrap();
+    let pattern_ora = Regex::new(r"^\[?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})[\] ]").unwrap();
     let mut eventi = Vec::new();
 
     for riga in testo.lines() {
@@ -382,12 +386,13 @@ fn estrai_eventi_enodia(testo: &str) -> Vec<ParsedEvent> {
             continue;
         };
 
-        // Dopo "Cronologia: ": il testo fino ai campi extra (" ◆ chiave=valore").
+        // Dopo "Cronologia: ": il testo fino ai campi extra (" ◆ chiave=valore",
+        // oppure " | chiave=valore": l'ultimo, perché il nome può contenere "|").
         let dopo = &riga[pos + "Cronologia: ".len()..];
-        let (messaggio, campi) = match dopo.split_once(" ◆ ") {
-            Some((m, c)) => (m, c),
-            None => (dopo, ""),
-        };
+        let (messaggio, campi) = dopo
+            .split_once(" ◆ ")
+            .or_else(|| dopo.rsplit_once(" | "))
+            .unwrap_or((dopo, ""));
         let profilo_id = campi
             .split("profile_id=\"")
             .nth(1)
@@ -405,6 +410,12 @@ fn estrai_eventi_enodia(testo: &str) -> Vec<ParsedEvent> {
             // "<nome> (<motivo>)": il nome può contenere parentesi, il
             // motivo è l'ultimo gruppo.
             let nome = resto.rfind(" (").map(|i| &resto[..i]).unwrap_or(resto).trim().to_string();
+            eventi.push(ParsedEvent::Disconnected {
+                quando,
+                profilo: Some(profilo_id.unwrap_or(nome)),
+            });
+        } else if let Some(resto) = messaggio.strip_prefix("Collegamento a ") {
+            let nome = resto.rfind(" non riuscito").map(|i| &resto[..i]).unwrap_or(resto).trim().to_string();
             eventi.push(ParsedEvent::Disconnected {
                 quando,
                 profilo: Some(profilo_id.unwrap_or(nome)),
@@ -529,8 +540,8 @@ fn processo_in_esecuzione(_nome_processo_lower: &str) -> bool {
     true
 }
 
-/// Il servizio di Enodia (fork di Pritunl Client): quello che scrive il log.
-const PROCESSO_ENODIA: &str = "pritunl-service.exe";
+/// Il servizio di Enodia: quello che scrive il log.
+const PROCESSO_ENODIA: &str = "enodia-service.exe";
 
 struct VpnWatcher {
     heartbeat_pulsetime: f64,
@@ -871,13 +882,13 @@ fn main() {
                 .join("config.json")
         });
 
-    // Enodia (fork di Pritunl Client): log del suo servizio, sotto ProgramData.
+    // Enodia: log del suo servizio, sotto ProgramData.
     let enodia_log_path = std::env::var("AW_WATCHER_VPN_ENODIA_LOG")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
             PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| "C:\\ProgramData".into()))
-                .join("Pritunl")
-                .join("pritunl-client.log")
+                .join("Enodia")
+                .join("enodia-client.log")
         });
 
     // File di cronologia dedicato di Enodia (stessa cartella del log generale):
@@ -1275,8 +1286,10 @@ mod tests {
 [2026-11-03 09:30:00][INFO] ▶ Cronologia: Disconnesso da Cliente Roma (sede) (connessione caduta) ◆ profile_id=\"aa11\"\n\
 [2026-11-03 10:00:00][INFO] ▶ Cronologia: Collegamento a Liana non riuscito (credenziali non accettate) ◆ profile_id=\"bb22\"\n";
         let eventi = estrai_eventi_enodia(log);
-        // Il collegamento non riuscito non è mai stato una sessione: ignorato.
-        assert_eq!(eventi.len(), 2, "{eventi:?}");
+        // Il collegamento non riuscito vale come fine (senza effetto se quel
+        // profilo non era aperto).
+        assert_eq!(eventi.len(), 3, "{eventi:?}");
+        assert!(matches!(&eventi[2], ParsedEvent::Disconnected { profilo: Some(p), .. } if p == "bb22"));
         match &eventi[0] {
             ParsedEvent::Connected { indirizzo, .. } => assert_eq!(indirizzo, "Cliente Roma (sede)"),
             other => panic!("expected Connected, got {other:?}"),
@@ -1312,6 +1325,40 @@ mod tests {
         let nomi: Vec<_> = aperte.iter().map(|(p, n, _)| (p.as_str(), n.as_str())).collect();
         // Ordinate per inizio: prima Cenedese (09:05), poi OMG (10:00).
         assert_eq!(nomi, vec![("bb", "Cenedese"), ("aa", "OMG")]);
+    }
+
+    // Lo stesso cronologia.log contiene prima righe vecchie e poi nuove.
+    #[test]
+    fn enodia_parses_new_format_after_old_lines() {
+        let log = "[2026-12-03 20:10:08][INFO] ▶ Cronologia: Connesso a Comas ◆ profile_id=\"e726\"\n\
+[2026-12-03 21:28:44][INFO] ▶ Cronologia: Disconnesso da Comas (scollegato dall'utente) ◆ profile_id=\"e726\"\n\
+2026-12-31 09:16:16 INFO Cronologia: Connesso a Cliente | Roma (sede) | profile_id=\"ed4e\"\n\
+2026-12-31 14:02:36 INFO Cronologia: Disconnesso da Cliente | Roma (sede) (connessione caduta) | profile_id=\"ed4e\"\n\
+2026-12-31 15:07:12 INFO Cronologia: Connesso a Vincenzi | profile_id=\"9831\"\n";
+        let eventi = estrai_eventi_enodia(log);
+        assert_eq!(eventi.len(), 5, "{eventi:?}");
+        match &eventi[2] {
+            ParsedEvent::Connected { quando, indirizzo, profilo } => {
+                assert_eq!(indirizzo, "Cliente | Roma (sede)");
+                assert_eq!(profilo.as_deref(), Some("ed4e"));
+                let locale = quando.with_timezone(&Local);
+                assert_eq!(locale.format("%Y-%m-%d %H:%M:%S").to_string(), "2026-12-31 09:16:16");
+            }
+            other => panic!("expected Connected, got {other:?}"),
+        }
+        assert!(matches!(&eventi[3], ParsedEvent::Disconnected { profilo: Some(p), .. } if p == "ed4e"));
+        let aperte = sessioni_enodia_aperte(log);
+        assert_eq!(aperte.len(), 1);
+        assert_eq!(aperte[0].1, "Vincenzi");
+    }
+
+    // VPN caduta mentre si ricollegava: Enodia scrive solo "non riuscito".
+    #[test]
+    fn enodia_failed_reconnection_closes_the_open_session() {
+        let log = "2026-12-28 13:58:24 INFO Cronologia: Connesso a Casa | profile_id=\"aa\"\n\
+2026-12-28 18:42:55 INFO Cronologia: Collegamento a Casa non riuscito (riavvio della connessione) | profile_id=\"aa\"\n";
+        assert_eq!(estrai_eventi_enodia(log).len(), 2);
+        assert!(sessioni_enodia_aperte(log).is_empty());
     }
 
     // Due VPN Enodia insieme: chiudere una non deve toccare l'altra.
@@ -1359,7 +1406,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aw-vpn-test-cron-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
-        let generale = dir.join("pritunl-client.log");
+        let generale = dir.join("enodia-client.log");
         let dedicato = dir.join("cronologia.log");
         std::fs::write(&generale, "[2026-11-03 08:00:00][TRCE] ▶ rumore\n").unwrap();
 
